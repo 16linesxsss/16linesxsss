@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>TPLAYER</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0612">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#0b0612;--fg:#b270ff;--dim:#6b4a99;--hi:#b270ff;--hif:#0b0612;--warn:#e6c8ff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:15px/1.35 ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace}
+body{display:flex;flex-direction:column;height:100dvh;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+button,input{font:inherit;color:inherit}
+button{background:none;border:1px solid var(--fg);padding:8px 12px;cursor:pointer;min-height:40px}
+button:active{background:var(--hi);color:var(--hif)}
+button.on{background:var(--hi);color:var(--hif)}
+header{display:flex;gap:6px;padding:6px;align-items:center;flex-wrap:wrap}
+header b{margin-right:4px}
+#q{flex:1;min-width:90px;background:none;border:1px solid var(--dim);padding:8px;outline:none}
+#q:focus{border-color:var(--fg)}
+#list{flex:1;overflow:auto;border-top:1px solid var(--dim);border-bottom:1px solid var(--dim);-webkit-overflow-scrolling:touch}
+.row{display:flex;align-items:center;padding:9px 8px;border-bottom:1px solid #1c1030;cursor:pointer}
+.row span.t{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.row.sel{background:#2a1647}
+.row.play{font-weight:bold}
+.row.play span.t::before{content:"▶ "}
+.row i{font-style:normal;color:var(--dim);padding:4px 8px}
+.more,.empty{padding:14px;color:var(--dim)}
+#np{display:flex;gap:10px;padding:8px}
+#cov{width:96px;height:96px;flex:none;border:1px solid var(--dim);object-fit:cover;background:#140a24;image-rendering:auto}
+#info{flex:1;min-width:0}
+#info div{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#st{color:var(--warn);min-height:1.35em;font-size:13px}
+#bar{width:100%;accent-color:var(--fg);margin:2px 0}
+#ctl{display:flex;gap:6px;padding:0 8px 8px;flex-wrap:wrap}
+#ctl button{flex:1;min-width:48px}
+#vol{width:100%;accent-color:var(--fg)}
+#vrow{padding:0 8px 6px;display:flex;gap:8px;align-items:center;color:var(--dim)}
+.hint{color:var(--dim);font-size:12px;padding:0 8px 6px}
+@media (min-width:700px){.hint{display:block}}
+</style>
+</head>
+<body>
+<header>
+  <b>TPLAYER</b>
+  <button id="tl" class="on">Локально</button>
+  <button id="tv">VK</button>
+  <button id="add">+ файлы</button>
+  <button id="dir">+ папка</button>
+  <button id="tok">токен</button>
+  <input id="q" type="text" placeholder="/ поиск" autocomplete="off">
+</header>
+<div id="list"></div>
+<div id="np">
+  <img id="cov" alt="">
+  <div id="info">
+    <div id="ar">—</div>
+    <div id="ti">выбери трек</div>
+    <div id="tm">■ 00:00 / --:--</div>
+    <div id="st"></div>
+  </div>
+</div>
+<div style="padding:0 8px"><input id="bar" type="range" min="0" max="1000" value="0"></div>
+<div id="ctl">
+  <button id="pv">⏮</button><button id="b10">−10</button><button id="pp">▶/⏸</button><button id="f10">+10</button><button id="nx">⏭</button><button id="sh">shuffle</button>
+</div>
+<div id="vrow">vol <input id="vol" type="range" min="0" max="100" value="80"></div>
+<div class="hint">клавиши: ↑↓ Enter Space ←→ n p +/- / s Tab</div>
+<input id="fi" type="file" accept="audio/*,.mp3,.flac,.m4a,.ogg,.wav,.aac,.opus" multiple hidden>
+<input id="fd" type="file" webkitdirectory multiple hidden>
+<audio id="au" preload="auto"></audio>
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const au=$("au"), HLS_URL="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.17/hls.min.js";
+const S={tab:0,lists:[[],[]],view:[],sel:0,playing:null,shuffle:false,gen:0,vkLoaded:false,curUrl:null,hls:null};
+const status=t=>{$("st").textContent=t||""};
+const fmt=s=>isFinite(s)&&s>=0?String(Math.floor(s/60)).padStart(2,"0")+":"+String(Math.floor(s%60)).padStart(2,"0"):"--:--";
+const label=t=>t.artist?t.artist+" — "+t.title:t.title;
+const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+/* ───────── хранилище (IndexedDB): добавил один раз — остаётся навсегда ───────── */
+const DB=new Promise((res,rej)=>{
+  const r=indexedDB.open("tplayer",1);
+  r.onupgradeneeded=()=>{r.result.createObjectStore("meta",{keyPath:"id",autoIncrement:true});r.result.createObjectStore("blobs")};
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
+});
+const idb=(stores,mode,fn)=>DB.then(d=>new Promise((res,rej)=>{
+  const t=d.transaction(stores,mode);let out;
+  out=fn(...stores.map(s=>t.objectStore(s)));
+  t.oncomplete=()=>res(out&&out.result);t.onerror=()=>rej(t.error);
+}));
+async function loadLocal(){
+  const all=await idb(["meta"],"readonly",m=>m.getAll());
+  all.sort((a,b)=>(a.artist+a.title).toLowerCase().localeCompare((b.artist+b.title).toLowerCase()));
+  S.lists[0]=all;
+}
+
+/* ───────── теги ID3v2 (artist, title, встроенная обложка) ───────── */
+function dec(bytes,enc){
+  try{
+    if(enc===1){const bom=bytes[0]===0xFE&&bytes[1]===0xFF;return new TextDecoder(bom?"utf-16be":"utf-16le").decode(bytes).replace(/^\uFEFF/,"")}
+    if(enc===2)return new TextDecoder("utf-16be").decode(bytes);
+    if(enc===3)return new TextDecoder("utf-8").decode(bytes);
+    return new TextDecoder(bytes.some(b=>b>0x7f)?"windows-1251":"latin1").decode(bytes);
+  }catch(e){return""}
+}
+async function readTags(file){
+  const out={};
+  try{
+    const head=new Uint8Array(await file.slice(0,10).arrayBuffer());
+    if(String.fromCharCode(...head.slice(0,3))!=="ID3")return out;
+    const ver=head[3],size=(head[6]<<21)|(head[7]<<14)|(head[8]<<7)|head[9];
+    const buf=new Uint8Array(await file.slice(10,10+Math.min(size,6e6)).arrayBuffer());
+    let p=0;
+    while(p+10<=buf.length&&buf[p]!==0){
+      const id=String.fromCharCode(...buf.slice(p,p+4));
+      const fs=ver===4?((buf[p+4]<<21)|(buf[p+5]<<14)|(buf[p+6]<<7)|buf[p+7]):(buf[p+4]*16777216+(buf[p+5]<<16)+(buf[p+6]<<8)+buf[p+7]);
+      const d=buf.slice(p+10,p+10+fs);p+=10+fs;
+      if(!d.length)continue;
+      if(id==="TIT2")out.title=dec(d.slice(1),d[0]).replace(/\0/g,"").trim();
+      else if(id==="TPE1")out.artist=dec(d.slice(1),d[0]).replace(/\0/g,"").trim();
+      else if(id==="APIC"&&!out.cover){
+        const e=d[0];let i=1;while(i<d.length&&d[i]!==0)i++;const mime=String.fromCharCode(...d.slice(1,i));i+=2;
+        if(e===1||e===2){while(i+1<d.length&&!(d[i]===0&&d[i+1]===0))i+=2;i+=2}else{while(i<d.length&&d[i]!==0)i++;i++}
+        out.cover=new Blob([d.slice(i)],{type:mime.includes("/")?mime:"image/jpeg"});
+      }
+    }
+  }catch(e){}
+  return out;
+}
+function nameParts(name){
+  const stem=name.replace(/\.[^.]+$/,"").replace(/_/g," ");
+  const i=stem.indexOf(" - ");
+  return i>0?{artist:stem.slice(0,i).trim(),title:stem.slice(i+3).trim()}:{artist:"",title:stem.trim()};
+}
+async function addFiles(files){
+  files=[...files].filter(f=>f.type.startsWith("audio/")||/\.(mp3|flac|m4a|ogg|wav|aac|opus)$/i.test(f.name));
+  if(!files.length){status("Аудиофайлы не найдены");return}
+  let n=0;
+  for(const f of files){
+    status(`Добавляю ${++n}/${files.length}…`);
+    const tg=await readTags(f),np=nameParts(f.name);
+    const meta={artist:tg.artist||np.artist,title:tg.title||np.title,cover:tg.cover||null,size:f.size};
+    const id=await idb(["meta"],"readwrite",m=>m.add(meta));
+    await idb(["blobs"],"readwrite",b=>b.put(f,id));
+  }
+  if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+  await loadLocal();refresh();status(`Добавлено: ${files.length}. Сохранено навсегда.`);
+}
+async function removeLocal(id){
+  if(!confirm("Удалить трек из плеера?"))return;
+  await idb(["meta","blobs"],"readwrite",(m,b)=>{m.delete(id);b.delete(id)});
+  await loadLocal();refresh();
+}
+
+/* ───────── обложки из интернета ───────── */
+const clean=s=>s.replace(/[\(\[].*?[\)\]]/g,"").replace(/_/g," ").replace(/^[\d\s.\-)]+/,"").replace(/\b(official|video|audio|lyrics|hq|hd|320kbps|клип|премьера)\b/gi,"").replace(/\s+/g," ").trim();
+const getJson=u=>fetch(u).then(r=>r.json());
+function jsonp(url){
+  return new Promise((res,rej)=>{
+    const cb="jp"+Math.random().toString(36).slice(2),s=document.createElement("script");
+    const done=()=>{delete window[cb];s.remove()};
+    window[cb]=d=>{done();res(d)};s.onerror=()=>{done();rej(new Error("net"))};
+    s.src=url+(url.includes("?")?"&":"?")+"callback="+cb;document.head.appendChild(s);
+    setTimeout(()=>{if(window[cb]){done();rej(new Error("timeout"))}},12000);
+  });
+}
+const coverCache=new Map();
+async function coverUrl(artist,title){
+  const a=clean(artist),t=clean(title),qs=[...new Set([(a+" "+t).trim(),t])].filter(Boolean);
+  for(const q of qs){
+    const k="cv:"+q.toLowerCase(),c=localStorage.getItem(k);
+    if(c)return c;
+    if(coverCache.has(k))continue;
+    let u=null;
+    for(const cc of["us","ru"]){
+      try{const j=await getJson("https://itunes.apple.com/search?term="+encodeURIComponent(q)+"&entity=song&limit=3&country="+cc);
+        const r=(j.results||[]).find(x=>x.artworkUrl100);if(r){u=r.artworkUrl100.replace("100x100bb","300x300bb");break}}catch(e){}
+    }
+    if(!u){try{const j=await jsonp("https://api.deezer.com/search?output=jsonp&limit=3&q="+encodeURIComponent(q));
+      const r=(j.data||[]).find(x=>x.album&&(x.album.cover_big||x.album.cover_medium));if(r)u=r.album.cover_big||r.album.cover_medium}catch(e){}}
+    if(u){try{localStorage.setItem(k,u)}catch(e){}return u}
+    coverCache.set(k,0);
+  }
+  return null;
+}
+let covObj=null;
+function setCover(src){
+  if(covObj){URL.revokeObjectURL(covObj);covObj=null}
+  const img=$("cov");
+  if(!src){img.removeAttribute("src");return}
+  if(src instanceof Blob){covObj=URL.createObjectURL(src);img.src=covObj}else img.src=src;
+}
+
+/* ───────── VK (JSONP; лучший вариант «как получится») ───────── */
+async function loadVk(){
+  const tok=localStorage.getItem("vk_token");
+  if(!tok){status("Нажми «токен» и вставь токен VK");return}
+  status("VK: загружаю список…");S.vkLoaded=true;
+  try{
+    const j=await jsonp("https://api.vk.com/method/audio.get?access_token="+encodeURIComponent(tok)+"&v=5.131&count=1000");
+    if(j.error){status("VK: "+j.error.error_msg);S.vkLoaded=false;return}
+    S.lists[1]=j.response.items.map(i=>({artist:i.artist||"",title:i.title||"",dur:i.duration,url:i.url||""}));
+    status("VK: "+S.lists[1].length+" треков");refresh();
+  }catch(e){status("VK: сеть недоступна или запрос заблокирован");S.vkLoaded=false}
+}
+function loadHls(){
+  if(window.Hls)return Promise.resolve();
+  return new Promise((res,rej)=>{const s=document.createElement("script");s.src=HLS_URL;s.onload=res;s.onerror=()=>rej(new Error("hls"));document.head.appendChild(s)});
+}
+
+/* ───────── список ───────── */
+function refresh(){
+  const f=$("q").value.trim().toLowerCase(),L=S.lists[S.tab];
+  S.view=[];
+  for(let i=0;i<L.length;i++)if(!f||label(L[i]).toLowerCase().includes(f))S.view.push(i);
+  S.sel=Math.min(S.sel,Math.max(0,S.view.length-1));
+  draw();
+}
+function draw(){
+  const L=S.lists[S.tab],cap=400,box=$("list");
+  if(!S.view.length){box.innerHTML='<div class="empty">'+(S.tab===0?"Пусто. Нажми «+ файлы» или «+ папка» — добавленное останется навсегда.":"Пусто. Нажми «токен», затем обнови вкладку.")+"</div>";return}
+  const pl=S.playing&&S.playing.tab===S.tab?S.playing.idx:-1;
+  let h="";
+  S.view.slice(0,cap).forEach((i,n)=>{
+    h+=`<div class="row${n===S.sel?" sel":""}${i===pl?" play":""}" data-n="${n}"><span class="t">${esc(label(L[i]))}</span>${S.tab===0?`<i data-del="${n}">✕</i>`:""}</div>`;
+  });
+  if(S.view.length>cap)h+=`<div class="more">показано ${cap} из ${S.view.length} — уточни поиск</div>`;
+  box.innerHTML=h;
+  const el=box.querySelector(".sel");if(el)el.scrollIntoView({block:"nearest"});
+}
+$("list").addEventListener("click",e=>{
+  const d=e.target.closest("[data-del]");
+  if(d){removeLocal(S.lists[0][S.view[+d.dataset.del]].id);return}
+  const r=e.target.closest(".row");if(!r)return;
+  S.sel=+r.dataset.n;play(S.tab,S.view[S.sel]);draw();
+});
+
+/* ───────── воспроизведение ───────── */
+async function play(tab,idx){
+  const t=S.lists[tab][idx];if(!t)return;
+  const gen=++S.gen;S.playing={tab,idx};
+  if(S.hls){S.hls.destroy();S.hls=null}
+  if(S.curUrl){URL.revokeObjectURL(S.curUrl);S.curUrl=null}
+  $("ar").textContent=t.artist||"—";$("ti").textContent=t.title;status("Загрузка…");
+  setCover(null);draw();updateSession(t);
+  try{
+    if(tab===0){
+      const b=await idb(["blobs"],"readonly",s=>s.get(t.id));
+      if(gen!==S.gen)return;
+      S.curUrl=URL.createObjectURL(b);au.src=S.curUrl;
+    }else{
+      if(!t.url){status("У трека нет ссылки (VK ограничил доступ)");return}
+      if(/\.m3u8/.test(t.url)&&!au.canPlayType("application/vnd.apple.mpegurl")){
+        await loadHls();
+        if(gen!==S.gen)return;
+        S.hls=new Hls();S.hls.loadSource(t.url);S.hls.attachMedia(au);
+        S.hls.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal)status("VK: поток недоступен ("+d.details+")")});
+      }else au.src=t.url;
+    }
+    await au.play();status("");
+  }catch(e){if(gen===S.gen)status("Ошибка: "+(e.message||e))}
+  // обложка
+  if(t.cover){setCover(t.cover)}
+  else coverUrl(t.artist,t.title).then(u=>{if(gen===S.gen&&u){setCover(u);updateSession(t,u)}});
+}
+function next(d){
+  if(!S.playing)return;
+  const{tab,idx}=S.playing,n=S.lists[tab].length;if(!n)return;
+  const ni=S.shuffle?Math.floor(Math.random()*n):(idx+d+n)%n;
+  play(tab,ni);
+  if(S.tab===tab){const p=S.view.indexOf(ni);if(p>=0)S.sel=p;draw()}
+}
+au.addEventListener("ended",()=>next(1));
+au.addEventListener("error",()=>{if(au.src&&S.playing)status("Не удалось воспроизвести этот файл")});
+au.addEventListener("timeupdate",()=>{
+  const d=au.duration;
+  $("tm").textContent=(au.paused?"⏸ ":"▶ ")+fmt(au.currentTime)+" / "+fmt(d);
+  if(isFinite(d)&&d>0&&document.activeElement!==$("bar"))$("bar").value=au.currentTime/d*1000;
+});
+au.addEventListener("pause",()=>au.dispatchEvent(new Event("timeupdate")));
+au.addEventListener("play",()=>au.dispatchEvent(new Event("timeupdate")));
+$("bar").addEventListener("input",e=>{if(isFinite(au.duration))au.currentTime=e.target.value/1000*au.duration});
+const toggle=()=>{au.src&&(au.paused?au.play():au.pause())};
+const seek=d=>{if(au.src)au.currentTime=Math.max(0,au.currentTime+d)};
+$("pp").onclick=toggle;$("pv").onclick=()=>next(-1);$("nx").onclick=()=>next(1);
+$("b10").onclick=()=>seek(-10);$("f10").onclick=()=>seek(10);
+$("sh").onclick=e=>{S.shuffle=!S.shuffle;e.target.classList.toggle("on",S.shuffle)};
+$("vol").oninput=e=>{au.volume=e.target.value/100;localStorage.setItem("vol",e.target.value)};
+{const v=localStorage.getItem("vol");if(v!==null){$("vol").value=v}au.volume=$("vol").value/100}
+
+/* экран блокировки / уведомление */
+function updateSession(t,art){
+  if(!("mediaSession" in navigator))return;
+  const img=art||(typeof t.cover==="string"?t.cover:null);
+  navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist,artwork:img?[{src:img,sizes:"300x300"}]:[]});
+}
+if("mediaSession" in navigator){
+  const h=(a,f)=>{try{navigator.mediaSession.setActionHandler(a,f)}catch(e){}};
+  h("play",()=>au.play());h("pause",()=>au.pause());
+  h("previoustrack",()=>next(-1));h("nexttrack",()=>next(1));
+  h("seekbackward",()=>seek(-10));h("seekforward",()=>seek(10));
+}
+
+/* ───────── вкладки, файлы, токен ───────── */
+function setTab(t){
+  S.tab=t;S.sel=0;$("q").value="";
+  $("tl").classList.toggle("on",t===0);$("tv").classList.toggle("on",t===1);
+  if(t===1&&!S.vkLoaded)loadVk();
+  refresh();
+}
+$("tl").onclick=()=>setTab(0);$("tv").onclick=()=>setTab(1);
+$("add").onclick=()=>$("fi").click();$("dir").onclick=()=>$("fd").click();
+$("fi").onchange=e=>{addFiles(e.target.files);e.target.value=""};
+$("fd").onchange=e=>{addFiles(e.target.files);e.target.value=""};
+$("tok").onclick=()=>{
+  const v=prompt("Токен VK (хранится только на этом устройстве):",localStorage.getItem("vk_token")||"");
+  if(v!==null){localStorage.setItem("vk_token",v.trim());S.vkLoaded=false;setTab(1)}
+};
+$("q").addEventListener("input",()=>{S.sel=0;refresh()});
+$("q").addEventListener("keydown",e=>{
+  if(e.key==="Enter"||e.key==="ArrowDown"){e.preventDefault();$("q").blur()}
+  if(e.key==="Escape"){$("q").value="";$("q").blur();refresh()}
+});
+
+/* клавиатура (Bluetooth / ПК) */
+document.addEventListener("keydown",e=>{
+  if(e.target.id==="q"||e.ctrlKey||e.metaKey)return;
+  const mv=d=>{S.sel=Math.max(0,Math.min(S.view.length-1,S.sel+d));draw()};
+  switch(e.key){
+    case"ArrowDown":case"j":mv(1);break;
+    case"ArrowUp":case"k":mv(-1);break;
+    case"PageDown":mv(10);break;case"PageUp":mv(-10);break;
+    case"Enter":if(S.view.length)play(S.tab,S.view[S.sel]),draw();break;
+    case" ":toggle();break;
+    case"ArrowRight":case"l":seek(5);break;
+    case"ArrowLeft":case"h":seek(-5);break;
+    case"n":next(1);break;case"p":next(-1);break;
+    case"+":case"=":$("vol").value=Math.min(100,+$("vol").value+5);$("vol").oninput({target:$("vol")});break;
+    case"-":case"_":$("vol").value=Math.max(0,+$("vol").value-5);$("vol").oninput({target:$("vol")});break;
+    case"Tab":setTab(1-S.tab);break;
+    case"s":$("sh").click();break;
+    case"/":$("q").focus();break;
+    default:return;
+  }
+  e.preventDefault();
+});
+
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+loadLocal().then(()=>{refresh();if(!S.lists[0].length)status("Добавь музыку один раз — она сохранится в приложении")});
+</script>
+</body>
+</html>
